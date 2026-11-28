@@ -203,7 +203,7 @@ function openSubmitGitHubIssue() {
     return;
   }
 
-  const ver = state.settings?.version || '1.1.88';
+  const ver = state.settings?.version || '1.1.89';
   const actionPrefix = err.action ? `[${err.action}] ` : '';
   const issueTitle = `[Bug 报错] ${actionPrefix}${err.message}`.slice(0, 100);
 
@@ -1264,7 +1264,7 @@ async function startSelfUpdate() {
 
   const dlUrl = updateCheckResult.download_url || '';
   const targetVer = updateCheckResult.latest_version || '';
-  const curVer = updateCheckResult.current_version || state.settings?.version || '1.1.88';
+  const curVer = updateCheckResult.current_version || state.settings?.version || '1.1.89';
 
   // If current backend explicitly reports self-update is unsupported, fallback to offline download
   if (updateCheckResult.self_update_supported === false) {
@@ -1481,7 +1481,7 @@ function updateSettingsForm() {
   const elName = document.getElementById('setting-portal-name');
   if (elName) elName.value = portalName;
 
-  const ver = state.settings?.version || '1.1.88';
+  const ver = state.settings?.version || '1.1.89';
   const titleEl = document.getElementById('settings-card-title');
   if (titleEl) {
     titleEl.textContent = `v${ver} - 系统设置`;
@@ -3317,6 +3317,53 @@ function applySuggestedIcon(sug, isAuto = false) {
   if (urlInput && sug.url.startsWith('http')) {
     urlInput.value = sug.url;
   }
+
+  // When user explicitly picks a suggested icon while on the text tab without text, switch active tab to 'recommend'
+  if (!isAuto && state.activeIconTab === 'text') {
+    const textVal = (document.getElementById('icon-text-input')?.value || '').trim();
+    if (!textVal) {
+      state.activeIconTab = 'recommend';
+      document.querySelectorAll('#modal-icon-tabs .icon-tab').forEach(b => {
+        b.classList.toggle('active', b.dataset.iconTab === 'recommend');
+      });
+      document.querySelectorAll('#modal-desktop-item .icon-tab-pane').forEach(p => {
+        p.classList.toggle('active', p.id === 'icon-pane-recommend');
+      });
+    }
+  }
+}
+
+// Convert non-PNG/JPEG data URIs (such as SVG, WebP, or ICO) to a 256x256 PNG data URI via canvas
+// so the Go backend and fnOS app packaging can always decode and resize it reliably.
+async function rasterizeDataUriToPngIfNeeded(dataUrl) {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  if (dataUrl.startsWith('data:image/png;') || dataUrl.startsWith('data:image/jpeg;')) {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, size, size);
+        const w = img.naturalWidth || img.width || size;
+        const h = img.naturalHeight || img.height || size;
+        const scale = Math.min(size / w, size / h);
+        const dw = w * scale;
+        const dh = h * scale;
+        ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+        resolve(canvas.toDataURL('image/png'));
+      } catch (_) {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
 }
 
 // --- Icon 4-Tab Editor ---
@@ -5310,10 +5357,19 @@ async function handleSaveDesktopItem(e) {
         if (uploadedUrl) {
           icon = uploadedUrl;
         }
+      } else if (!iconText) {
+        // User did not enter custom text; preserve any auto-suggested/selected icon stored in #item-icon
+        icon = (document.getElementById('item-icon')?.value || '').trim();
+        if (icon) {
+          iconType = icon.startsWith('http') || icon.startsWith('data:') ? 'url' : 'upload';
+        }
       }
+    } else if (state.activeIconTab === 'recommend') {
+      icon = (document.getElementById('item-icon')?.value || '').trim();
+      iconType = (icon.startsWith('http') || icon.startsWith('data:')) ? 'url' : 'upload';
     } else if (state.activeIconTab === 'url') {
       iconType = 'url';
-      icon = (document.getElementById('icon-url-input')?.value || '').trim();
+      icon = (document.getElementById('icon-url-input')?.value || document.getElementById('item-icon')?.value || '').trim();
     } else if (state.activeIconTab === 'lib' || state.activeIconTab === 'upload') {
       iconType = 'upload';
       icon = (document.getElementById('item-icon')?.value || '').trim();
@@ -5321,6 +5377,9 @@ async function handleSaveDesktopItem(e) {
 
     if (!icon && !iconText && state.initialModalIcon) {
       icon = state.initialModalIcon.iconVal || '';
+    }
+    if (icon && icon.startsWith('data:image/')) {
+      icon = await rasterizeDataUriToPngIfNeeded(icon);
     }
     const appNameInput = document.getElementById('item-app-name');
     const appName = appNameInput ? appNameInput.value.trim() : '';
@@ -5795,7 +5854,7 @@ async function handleSaveSettingsManual() {
       state.isSettingsDirty = false;
       const savedName = '把 Docker 放到桌面';
       document.title = `${savedName} - 容器与端口管理`;
-      const ver = state.settings?.version || '1.1.88';
+      const ver = state.settings?.version || '1.1.89';
       const titleEl = document.getElementById('settings-card-title');
       if (titleEl) {
         titleEl.textContent = `v${ver} - 系统设置`;

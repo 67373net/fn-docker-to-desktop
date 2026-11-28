@@ -77,25 +77,36 @@ func WritePackageIcons(pkgDir string, customIconPathOrURL string, iconsDir strin
 		}
 	}
 
-	// 2. If no custom icon or failed, try auto-resolving from CDN mirrors if candidate names available
+	// 2. If no custom icon or failed, try exact official match from Homarr metadata index only
+	// (avoid fragment/substring blind guessing that puts another product's icon on the desktop)
 	if iconImg == nil && len(candidates) > 0 {
-		var allNames []string
+		var nameHint, imageHint string
 		for _, raw := range candidates {
-			if raw != "" {
-				allNames = append(allNames, getIconCandidates(raw)...)
-			}
-		}
-
-		seen := make(map[string]bool)
-		for _, name := range allNames {
-			if seen[name] || name == "" {
+			raw = strings.TrimSpace(raw)
+			if raw == "" || strings.HasPrefix(raw, "fndocker.") || isGenericIconCandidate(raw) {
 				continue
 			}
-			seen[name] = true
-			if img, err := fetchIconFromMirrors(name); err == nil && img != nil {
-				iconImg = img
-				slog.Info("自动匹配并成功下载官方服务图标", "name", name)
-				break
+			if strings.Contains(raw, "/") || strings.Contains(raw, ":") {
+				if imageHint == "" {
+					imageHint = raw
+				}
+			} else if nameHint == "" {
+				nameHint = raw
+			}
+		}
+		if nameHint != "" || imageHint != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			matches := SearchHomarrIcons(ctx, nameHint, imageHint, 3)
+			cancel()
+			for _, m := range matches {
+				if !m.Exact {
+					continue
+				}
+				if img, err := fetchIconFromMirrors(m.ID); err == nil && img != nil {
+					iconImg = img
+					slog.Info("精确匹配并成功下载官方服务图标", "name", m.ID)
+					break
+				}
 			}
 		}
 	}
@@ -569,24 +580,26 @@ func PersistItemIcon(item *DesktopItem, iconsDir string) bool {
 		}
 	}
 
-	// 3. Fallback: try fetching from candidate names (bounded to 2s, strictly excluding generic or internal names)
-	var validCandidates []string
-	for _, c := range []string{item.ContainerName, item.Image, item.Name} {
-		c = strings.TrimSpace(c)
-		if c == "" || isGenericIconCandidate(c) {
-			continue
-		}
-		if isLocal, _ := IsLocalOrLoopbackIconURL(c); isLocal {
-			continue
-		}
-		validCandidates = append(validCandidates, c)
+	// 3. Fallback: try exact official match from Homarr metadata index only (bounded to 2s)
+	nameHint := strings.TrimSpace(item.ContainerName)
+	if nameHint == "" || isGenericIconCandidate(nameHint) {
+		nameHint = strings.TrimSpace(item.Name)
 	}
-	if len(validCandidates) > 0 {
-		if data, _, err := FetchIconBytesFromMirrors(validCandidates...); err == nil && len(data) > 0 {
-			if err := os.WriteFile(targetPath, data, 0644); err == nil {
-				item.Icon = targetName
-				slog.Info("从镜像匹配并物理持久化桌面图标文件", "id", item.ID, "target", targetName)
-				return true
+	imageHint := strings.TrimSpace(item.Image)
+	if (nameHint != "" && !isGenericIconCandidate(nameHint)) || imageHint != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		matches := SearchHomarrIcons(ctx, nameHint, imageHint, 3)
+		cancel()
+		for _, m := range matches {
+			if !m.Exact {
+				continue
+			}
+			if data, _, err := FetchIconBytesFromMirrors(m.ID); err == nil && len(data) > 0 {
+				if err := os.WriteFile(targetPath, data, 0644); err == nil {
+					item.Icon = targetName
+					slog.Info("从官方索引精确匹配并持久化桌面图标成功", "id", item.ID, "icon", m.ID, "target", targetName)
+					return true
+				}
 			}
 		}
 	}

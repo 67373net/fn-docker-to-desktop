@@ -27,7 +27,7 @@ import (
 	"fn-docker-to-desktop/web"
 )
 
-const appVersion = "1.1.88"
+const appVersion = "1.1.89"
 
 const startupHTML = `<!DOCTYPE html>
 <html lang="zh-CN">
