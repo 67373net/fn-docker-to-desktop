@@ -1,11 +1,13 @@
 package desktop
 
 import (
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -387,8 +389,10 @@ func (i *Installer) BuildPackage(cfg AppcenterPackageConfig) (string, error) {
 	}
 
 	arch := "x86_64"
+	platform := "x86"
 	if runtime.GOARCH == "arm64" {
 		arch = "aarch64"
+		platform = "arm"
 	}
 
 	manifestContent := fmt.Sprintf(`appname=%s
@@ -396,14 +400,15 @@ version=1.0.0
 display_name=%s
 desc=%s
 arch=%s
-platform=all
+platform=%s
 source=thirdparty
 maintainer=67373net
 distributor=67373net
 os_min_version=0.9.0
 install_type=root
+micro_app=true
 desktop_uidir=ui
-`, cfg.AppName, title, desc, arch)
+`, cfg.AppName, title, desc, arch, platform)
 
 	if !cfg.NoDisplay {
 		manifestContent += fmt.Sprintf("desktop_applaunchname=%s\n", cfg.AppName)
@@ -749,6 +754,80 @@ esac
 	return pkgDir, nil
 }
 
+// BuildFPK packs a previously built package directory (BuildPackage output) into a
+// fnOS-compliant .fpk archive: app.tgz + manifest(checksum) + cmd/config/icons.
+// Newer fnOS versions no longer register desktop apps via `appcenter-cli install-local`
+// of a bare directory, so a real .fpk with app.tgz and md5 checksum is required.
+func BuildFPK(pkgDir, appName string) (string, error) {
+	// 1. Build app.tgz from the runtime payload of the package.
+	//    Contains ui/ (desktop entries + icons), config/ and the root icons,
+	//    exactly matching the official fnOS packaging layout.
+	appTgz := filepath.Join(pkgDir, "app.tgz")
+	_ = os.Remove(appTgz)
+	args := []string{"-czf", appTgz, "-C", pkgDir}
+	for _, name := range []string{"ui", "config", "ICON.PNG", "ICON_256.PNG"} {
+		if _, err := os.Stat(filepath.Join(pkgDir, name)); err == nil {
+			args = append(args, name)
+		}
+	}
+	if out, err := exec.Command("tar", args...).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("生成 app.tgz 失败: %w (输出: %s)", err, strings.TrimSpace(string(out)))
+	}
+
+	// 2. Compute md5 checksum and rewrite manifest with it.
+	sum, err := fileMD5(appTgz)
+	if err != nil {
+		return "", fmt.Errorf("计算 app.tgz 校验和失败: %w", err)
+	}
+	mfPath := filepath.Join(pkgDir, "manifest")
+	mfData, err := os.ReadFile(mfPath)
+	if err != nil {
+		return "", fmt.Errorf("读取 manifest 失败: %w", err)
+	}
+	var kept []string
+	for _, line := range strings.Split(string(mfData), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "checksum") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	mfContent := strings.TrimRight(strings.Join(kept, "\n"), "\n") + "\nchecksum=" + sum + "\n"
+	if err := os.WriteFile(mfPath, []byte(mfContent), 0644); err != nil {
+		return "", fmt.Errorf("写入 manifest 失败: %w", err)
+	}
+
+	// 3. Create the .fpk archive outside of pkgDir so it never packs itself.
+	outDir, err := os.MkdirTemp("", "fnfpk-"+appName+"-")
+	if err != nil {
+		return "", fmt.Errorf("创建 fpk 输出目录失败: %w", err)
+	}
+	fpkPath := filepath.Join(outDir, fmt.Sprintf("%s-1.0.0.fpk", appName))
+	fpkArgs := []string{"-czf", fpkPath, "-C", pkgDir}
+	for _, name := range []string{"app.tgz", "cmd", "config", "ICON.PNG", "ICON_256.PNG", "manifest"} {
+		if _, err := os.Stat(filepath.Join(pkgDir, name)); err == nil {
+			fpkArgs = append(fpkArgs, name)
+		}
+	}
+	if out, err := exec.Command("tar", fpkArgs...).CombinedOutput(); err != nil {
+		_ = os.RemoveAll(outDir)
+		return "", fmt.Errorf("打包 fpk 失败: %w (输出: %s)", err, strings.TrimSpace(string(out)))
+	}
+	return fpkPath, nil
+}
+
+func fileMD5(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // InstallItem registers a DesktopItem into fnOS.
 func (i *Installer) InstallItem(item DesktopItem) error {
 	i.mu.Lock()
@@ -816,22 +895,46 @@ func (i *Installer) InstallItem(item DesktopItem) error {
 	}
 
 	volume := i.resolveInstallVolume()
-	slog.Info("正在通过 appcenter-cli 执行 install-local...", "appName", appName, "title", item.Name, "volume", volume)
 
-	startInstall := time.Now()
-	cmd := exec.Command(i.cliPath, "install-local", "--volume", volume)
-	cmd.Dir = pkgDir
-	output, err := cmd.CombinedOutput()
-	duration := time.Since(startInstall)
+	// Newer fnOS appcenter silently ignores `install-local` on a bare directory
+	// (returns success but registers nothing). Install a real .fpk instead.
+	fpkPath, err := BuildFPK(pkgDir, appName)
 	if err != nil {
-		outStr := cleanCliOutput(output)
-		slog.Error("appcenter-cli install-local 失败", "appName", appName, "volume", volume, "duration", duration, "error", err, "output", outStr)
-		return fmt.Errorf("appcenter-cli install-local 失败: %w (详情: %s)", err, outStr)
+		slog.Error("构建合规 fpk 安装包失败", "appName", appName, "error", err)
+		return fmt.Errorf("构建合规 fpk 安装包失败: %w", err)
 	}
-	slog.Info("appcenter-cli install-local 执行完成", "appName", appName, "volume", volume, "duration", duration)
+	defer os.RemoveAll(filepath.Dir(fpkPath))
+
+	slog.Info("正在通过 appcenter-cli 执行 install-fpk...", "appName", appName, "title", item.Name, "volume", volume, "fpk", fpkPath)
+	startInstall := time.Now()
+	output, installErr := exec.Command(i.cliPath, "install-fpk", fpkPath, "--volume", volume).CombinedOutput()
+	duration := time.Since(startInstall)
+	if installErr != nil {
+		outStr := cleanCliOutput(output)
+		slog.Warn("appcenter-cli install-fpk 失败，回退 install-local", "appName", appName, "error", installErr, "output", outStr)
+		cmd := exec.Command(i.cliPath, "install-local", "--volume", volume)
+		cmd.Dir = pkgDir
+		output, installErr = cmd.CombinedOutput()
+		duration = time.Since(startInstall)
+		if installErr != nil {
+			outStr = cleanCliOutput(output)
+			slog.Error("appcenter-cli install-local 回退也失败", "appName", appName, "volume", volume, "duration", duration, "error", installErr, "output", outStr)
+			return fmt.Errorf("appcenter-cli 安装失败: %w (详情: %s)", installErr, outStr)
+		}
+		slog.Info("appcenter-cli install-local 回退执行完成", "appName", appName, "volume", volume, "duration", duration)
+	} else {
+		slog.Info("appcenter-cli install-fpk 执行完成", "appName", appName, "volume", volume, "duration", duration)
+	}
 
 	// Wait briefly for fnOS appcenter daemon to register state
-	time.Sleep(500 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
+
+	// Verify installation really happened; newer appcenter may report success
+	// on install-local while registering nothing, so fail loudly instead of lying.
+	if !i.isAppInstalled(appName) {
+		slog.Error("安装后未在 appcenter 应用列表中查询到该应用", "appName", appName, "cliOutput", cleanCliOutput(output))
+		return fmt.Errorf("安装后未在 appcenter 中查询到应用 %s，安装未生效", appName)
+	}
 
 	// Verify installation and ensure app is started so its desktop icon is visible immediately
 	status := i.getAppStatus(appName)
