@@ -98,9 +98,9 @@ func TestBuildPackageRedirectMode(t *testing.T) {
 		t.Fatalf("missing .url in ui/config")
 	}
 
-	entry, ok := urlMap["fndocker.baidu"].(map[string]interface{})
+	entry, ok := urlMap["fndocker.baidu.Application"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("missing fndocker.baidu entry in ui/config")
+		t.Fatalf("missing fndocker.baidu.Application entry in ui/config")
 	}
 
 	// In redirect mode:
@@ -229,7 +229,7 @@ func TestBuildPackageNoticeMode(t *testing.T) {
 	}
 
 	urlMap := root[".url"].(map[string]interface{})
-	entry := urlMap["fndocker.app-notice"].(map[string]interface{})
+	entry := urlMap["fndocker.app-notice.Application"].(map[string]interface{})
 
 	// 1. Port MUST be preserved so FN Connect grants independent subdomain routing
 	if portVal, ok := entry["port"].(string); !ok || portVal != "5288" {
@@ -269,7 +269,7 @@ func TestBuildPackageNoticeMode(t *testing.T) {
 	if err := json.Unmarshal(cfgBytes2, &root2); err != nil {
 		t.Fatalf("unmarshal shortcut ui/config failed: %v", err)
 	}
-	entry2 := root2[".url"].(map[string]interface{})["fndocker.shortcut-notice"].(map[string]interface{})
+	entry2 := root2[".url"].(map[string]interface{})["fndocker.shortcut-notice.Application"].(map[string]interface{})
 	expectedCGI := "/cgi/ThirdParty/fndocker.shortcut-notice/index.cgi/redirect/fndocker.shortcut-notice/_"
 	if entry2["url"] != expectedCGI {
 		t.Errorf("shortcut entry url = %v, want %v", entry2["url"], expectedCGI)
@@ -309,7 +309,7 @@ func TestBuildPackageNoticeMode(t *testing.T) {
 	cfgBytes3, _ := os.ReadFile(filepath.Join(pkgDir3, "ui", "config"))
 	var root3 map[string]interface{}
 	_ = json.Unmarshal(cfgBytes3, &root3)
-	entry3 := root3[".url"].(map[string]interface{})["fndocker.app-allusers"].(map[string]interface{})
+	entry3 := root3[".url"].(map[string]interface{})["fndocker.app-allusers.Application"].(map[string]interface{})
 	if entry3["allUsers"] != true {
 		t.Errorf("expected allUsers to be true when port > 0, got %v", entry3["allUsers"])
 	}

@@ -203,7 +203,7 @@ function openSubmitGitHubIssue() {
     return;
   }
 
-  const ver = state.settings?.version || '1.1.89';
+  const ver = state.settings?.version || '1.1.90';
   const actionPrefix = err.action ? `[${err.action}] ` : '';
   const issueTitle = `[Bug 报错] ${actionPrefix}${err.message}`.slice(0, 100);
 
@@ -1264,7 +1264,7 @@ async function startSelfUpdate() {
 
   const dlUrl = updateCheckResult.download_url || '';
   const targetVer = updateCheckResult.latest_version || '';
-  const curVer = updateCheckResult.current_version || state.settings?.version || '1.1.89';
+  const curVer = updateCheckResult.current_version || state.settings?.version || '1.1.90';
 
   // If current backend explicitly reports self-update is unsupported, fallback to offline download
   if (updateCheckResult.self_update_supported === false) {
@@ -1481,7 +1481,7 @@ function updateSettingsForm() {
   const elName = document.getElementById('setting-portal-name');
   if (elName) elName.value = portalName;
 
-  const ver = state.settings?.version || '1.1.89';
+  const ver = state.settings?.version || '1.1.90';
   const titleEl = document.getElementById('settings-card-title');
   if (titleEl) {
     titleEl.textContent = `v${ver} - 系统设置`;
@@ -5854,7 +5854,7 @@ async function handleSaveSettingsManual() {
       state.isSettingsDirty = false;
       const savedName = '把 Docker 放到桌面';
       document.title = `${savedName} - 容器与端口管理`;
-      const ver = state.settings?.version || '1.1.89';
+      const ver = state.settings?.version || '1.1.90';
       const titleEl = document.getElementById('settings-card-title');
       if (titleEl) {
         titleEl.textContent = `v${ver} - 系统设置`;

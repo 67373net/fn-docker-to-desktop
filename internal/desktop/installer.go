@@ -405,8 +405,9 @@ install_type=root
 desktop_uidir=ui
 `, cfg.AppName, title, desc, arch)
 
+	launchEntry := cfg.AppName + ".Application"
 	if !cfg.NoDisplay {
-		manifestContent += fmt.Sprintf("desktop_applaunchname=%s\n", cfg.AppName)
+		manifestContent += fmt.Sprintf("desktop_applaunchname=%s\n", launchEntry)
 		if cfg.Port > 0 {
 			manifestContent += fmt.Sprintf("service_port=%d\ncheckport=false\n", cfg.Port)
 		}
@@ -475,7 +476,7 @@ desktop_uidir=ui
 
 	uiConfigMap := map[string]interface{}{
 		".url": map[string]interface{}{
-			cfg.AppName: entryMap,
+			launchEntry: entryMap,
 		},
 	}
 	uiJson, err := json.MarshalIndent(uiConfigMap, "", "    ")
@@ -823,26 +824,43 @@ func (i *Installer) InstallItem(item DesktopItem) error {
 	cmd.Dir = pkgDir
 	output, err := cmd.CombinedOutput()
 	duration := time.Since(startInstall)
+	outStr := cleanCliOutput(output)
 	if err != nil {
-		outStr := cleanCliOutput(output)
 		slog.Error("appcenter-cli install-local 失败", "appName", appName, "volume", volume, "duration", duration, "error", err, "output", outStr)
 		return fmt.Errorf("appcenter-cli install-local 失败: %w (详情: %s)", err, outStr)
 	}
-	slog.Info("appcenter-cli install-local 执行完成", "appName", appName, "volume", volume, "duration", duration)
+	// Note: newer fnOS appcenter-cli may exit with code 0 even when printing "[Error]Install Failed."
+	if strings.Contains(outStr, "[Error]") || strings.Contains(strings.ToLower(outStr), "install failed") {
+		slog.Error("appcenter-cli install-local 返回退出码 0 但输出包含错误", "appName", appName, "volume", volume, "duration", duration, "output", outStr)
+		return fmt.Errorf("appcenter-cli install-local 失败: %s", outStr)
+	}
+	if outStr != "" {
+		slog.Info("appcenter-cli install-local 执行完成", "appName", appName, "volume", volume, "duration", duration, "output", outStr)
+	} else {
+		slog.Info("appcenter-cli install-local 执行完成", "appName", appName, "volume", volume, "duration", duration)
+	}
 
 	// Wait briefly for fnOS appcenter daemon to register state
 	time.Sleep(500 * time.Millisecond)
 
 	// Verify installation and ensure app is started so its desktop icon is visible immediately
 	status := i.getAppStatus(appName)
+	if status == "noinstall" {
+		slog.Error("appcenter-cli install-local 执行后应用仍未注册 (status=noinstall)", "appName", appName, "volume", volume, "output", outStr)
+		return fmt.Errorf("应用安装后未在飞牛应用中心注册 (status=noinstall, 详情: %s)", outStr)
+	}
 	if status == "stopped" || (status != "running" && status != "starting") {
 		slog.Info("新应用安装后当前处于未运行状态，执行 appcenter-cli start 启动以在桌面展示图标...", "appName", appName, "status", status)
 		startOut, startErr := exec.Command(i.cliPath, "start", appName).CombinedOutput()
-		if startErr != nil {
-			slog.Warn("appcenter-cli start 启动输出异常", "appName", appName, "error", startErr, "output", cleanCliOutput(startOut))
-		} else {
-			slog.Info("桌面应用现已成功启动上线", "appName", appName)
+		startOutStr := cleanCliOutput(startOut)
+		if startErr != nil || strings.Contains(startOutStr, "[Error]") {
+			slog.Warn("appcenter-cli start 启动输出异常", "appName", appName, "error", startErr, "output", startOutStr)
+			if startErr != nil {
+				return fmt.Errorf("应用启动失败: %w (详情: %s)", startErr, startOutStr)
+			}
+			return fmt.Errorf("应用启动失败: %s", startOutStr)
 		}
+		slog.Info("桌面应用现已成功启动上线", "appName", appName)
 	} else {
 		slog.Info("成功注册桌面应用并上线", "appName", appName, "volume", volume, "status", status)
 	}

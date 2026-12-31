@@ -5591,6 +5591,14 @@ INFO
 - 新增非 PNG/JPEG 格式 `data:image`（如 SVG/WebP）提交前自动栅格化转 PNG 处理，确保桌面打包解码成功
 - 收紧打包与持久化兜底逻辑，仅允许 Homarr 官方索引精确匹配，彻底杜绝桌面出现其他产品图标
 
+---
+
+## Turn 106 - v1.1.90 发布记录
+
+### 修改与修复
+- 适配新版飞牛 `appcenter-cli` 校验规范，将 `manifest` 的 `desktop_applaunchname` 与 `ui/config` 入口键名统一改为 `<appname>.Application`
+- 修复 `appcenter-cli` 失败但退出码为 0 时被吞错误报成功的问题，显式拦截 `[Error]`、`Install Failed` 与 `status=noinstall`
+
 
 
 
