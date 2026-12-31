@@ -5599,6 +5599,14 @@ INFO
 - 适配新版飞牛 `appcenter-cli` 校验规范，将 `manifest` 的 `desktop_applaunchname` 与 `ui/config` 入口键名统一改为 `<appname>.Application`
 - 修复 `appcenter-cli` 失败但退出码为 0 时被吞错误报成功的问题，显式拦截 `[Error]`、`Install Failed` 与 `status=noinstall`
 
+---
+
+## Turn 107 - v1.1.91 发布记录
+
+### 修改与修复
+- 修复一键在线更新假成功问题：优先解压 `.fpk`（含 `app.tgz` -> `app/`）并调用 `appcenter-cli install-local` 执行真实覆盖升级，同时提前写入升级保护标记避免清理现有桌面图标
+- 增加升级后版本号校验与 `[Error]` 输出拦截，杜绝 `install-fpk` 返回退出码 0 却未实际升级的误报
+
 
 
 

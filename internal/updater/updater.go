@@ -473,39 +473,93 @@ echo "Install volume: ${VOLUME}"
 
 SUCCESS=0
 
-# Step 1: Try appcenter-cli install-fpk
-if [ -n "$CLI" ]; then
-  echo "Attempting: $CLI install-fpk ${FPK_FILE} --volume ${VOLUME}"
-  if "$CLI" install-fpk "${FPK_FILE}" --volume "${VOLUME}"; then
-    echo "install-fpk succeeded"
-    SUCCESS=1
-  else
-    echo "install-fpk failed, will try extracting and install-local..."
-  fi
-fi
+# Mark upgrade flag so uninstall_init preserves all user desktop icons/sub-apps
+# even if install-local runs uninstall_init without upgrade_init.
+UPGRADE_FLAG="/tmp/fn-docker-to-desktop-upgrading"
+echo "$(date +%%s)" > "${UPGRADE_FLAG}" 2>/dev/null || true
+chmod 0666 "${UPGRADE_FLAG}" 2>/dev/null || true
 
-# Step 2: Fallback to extract and install-local
-if [ "$SUCCESS" -eq 0 ] && [ -n "$CLI" ]; then
+check_installed_version() {
+  if [ -z "$CLI" ] || [ -z "$TARGET_VERSION" ]; then
+    return 1
+  fi
+  local cur_ver
+  cur_ver=$("$CLI" list 2>/dev/null | awk -F'│' '
+    {
+      name=$2; ver=$4;
+      gsub(/^[ \t]+|[ \t]+$/, "", name);
+      gsub(/^[ \t]+|[ \t]+$/, "", ver);
+      if (name == "fn-docker-to-desktop") { print ver; exit }
+    }')
+  echo "Detected installed version: ${cur_ver:-unknown} (target: ${TARGET_VERSION})"
+  [ "${cur_ver}" = "${TARGET_VERSION}" ]
+}
+
+# Step 1 (preferred): Extract .fpk (including app.tgz -> app/) and run appcenter-cli install-local
+# Note: on fnOS appcenter-cli, install-fpk returns exit 0 with "[Info]Application [...] is installed."
+# without upgrading, whereas install-local actually performs a stop -> uninstall -> install upgrade.
+if [ -n "$CLI" ]; then
   EXTRACT_DIR="/tmp/fn-update-extract-$$"
+  rm -rf "${EXTRACT_DIR}"
   mkdir -p "${EXTRACT_DIR}"
   if tar -tf "${FPK_FILE}" >/dev/null 2>&1; then
     tar -xf "${FPK_FILE}" -C "${EXTRACT_DIR}" 2>/dev/null || true
-  elif unzip -t "${FPK_FILE}" >/dev/null 2>&1; then
+  elif command -v unzip >/dev/null 2>&1 && unzip -t "${FPK_FILE}" >/dev/null 2>&1; then
     unzip -q -o "${FPK_FILE}" -d "${EXTRACT_DIR}" 2>/dev/null || true
   fi
+
+  if [ -f "${EXTRACT_DIR}/app.tgz" ] && [ ! -d "${EXTRACT_DIR}/app" ]; then
+    mkdir -p "${EXTRACT_DIR}/app"
+    tar -xzf "${EXTRACT_DIR}/app.tgz" -C "${EXTRACT_DIR}/app" 2>/dev/null || true
+    chmod +x "${EXTRACT_DIR}/app/fn-docker-to-desktop"* 2>/dev/null || true
+  fi
+  if [ -d "${EXTRACT_DIR}/cmd" ]; then
+    chmod +x "${EXTRACT_DIR}/cmd/"* 2>/dev/null || true
+  fi
+
   if [ -f "${EXTRACT_DIR}/manifest" ]; then
-    echo "Extracted package found manifest, running install-local..."
+    # Refresh upgrade flag right before invoking install-local
+    echo "$(date +%%s)" > "${UPGRADE_FLAG}" 2>/dev/null || true
+    echo "Attempting: $CLI install-local --volume ${VOLUME} (from ${EXTRACT_DIR})"
     cd "${EXTRACT_DIR}"
-    if "$CLI" install-local --volume "${VOLUME}"; then
-      echo "install-local succeeded"
-      SUCCESS=1
-    fi
+    LOCAL_OUT=$("$CLI" install-local --volume "${VOLUME}" 2>&1)
+    LOCAL_RC=$?
     cd /
+    echo "${LOCAL_OUT}"
+    if [ "${LOCAL_RC}" -eq 0 ] && ! echo "${LOCAL_OUT}" | grep -qE '\[Error\]|Install Failed'; then
+      if check_installed_version; then
+        echo "install-local upgrade verified successfully"
+        SUCCESS=1
+      else
+        echo "install-local exited 0 but version check did not match target ${TARGET_VERSION}"
+      fi
+    else
+      echo "install-local failed (rc=${LOCAL_RC})"
+    fi
   fi
   rm -rf "${EXTRACT_DIR}"
 fi
 
-# Step 3: Standalone fallback if CLI not found or standard install failed
+# Step 2 (fallback): Try appcenter-cli install-fpk and strictly verify installed version
+if [ "$SUCCESS" -eq 0 ] && [ -n "$CLI" ]; then
+  echo "$(date +%%s)" > "${UPGRADE_FLAG}" 2>/dev/null || true
+  echo "Attempting fallback: $CLI install-fpk ${FPK_FILE} --volume ${VOLUME}"
+  FPK_OUT=$("$CLI" install-fpk "${FPK_FILE}" --volume "${VOLUME}" 2>&1)
+  FPK_RC=$?
+  echo "${FPK_OUT}"
+  if [ "${FPK_RC}" -eq 0 ] && ! echo "${FPK_OUT}" | grep -qE '\[Error\]|Install Failed'; then
+    if check_installed_version; then
+      echo "install-fpk upgrade verified successfully"
+      SUCCESS=1
+    else
+      echo "install-fpk exited 0 without upgrading (version mismatch)"
+    fi
+  else
+    echo "install-fpk failed (rc=${FPK_RC})"
+  fi
+fi
+
+# Step 3: Standalone fallback if CLI not found or both CLI methods failed
 if [ "$SUCCESS" -eq 0 ]; then
   APP_DIR="/var/apps/fn-docker-to-desktop/target"
   if [ -d "$APP_DIR" ]; then
